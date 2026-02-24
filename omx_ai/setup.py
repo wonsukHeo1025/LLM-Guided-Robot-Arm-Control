@@ -18,19 +18,14 @@ setup(
     ],
     install_requires=[
         'setuptools',
-        'numpy',
         'PyYAML',
         'jsonschema',
         'requests',
-        'transformers>=4.36',  # Whisper ASR pipeline 지원
-        'torch',
-        'accelerate',          # Whisper 추론 속도 향상
-        'sounddevice',
     ],
     zip_safe=True,
     maintainer='OpenManipulator Team',
     maintainer_email='team@example.com',
-    description='Continuous voice daemon that generates target_pose JSON commands.',
+    description='Natural-language text to target_pose JSON generation module.',
     license='Apache-2.0',
     tests_require=['pytest'],
     entry_points={

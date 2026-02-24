@@ -3,7 +3,7 @@
 <package format="3">
   <name>omx_ai</name>
   <version>0.1.0</version>
-  <description>Voice STT to sLLM target_pose JSON generation module for OpenManipulator MVP.</description>
+  <description>Natural-language text to sLLM target_pose JSON generation module for OpenManipulator MVP.</description>
   <maintainer email="team@example.com">OpenManipulator Team</maintainer>
   <license>Apache-2.0</license>
 

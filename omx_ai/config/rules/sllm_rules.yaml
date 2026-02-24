@@ -1,0 +1,8 @@
+version: 1.0.0
+
+sllm:
+  backend: ollama
+  host: http://127.0.0.1:11434
+  model: qwen3:8b
+  request_timeout_sec: 30
+  temperature: 0.1

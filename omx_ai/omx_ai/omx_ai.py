@@ -21,11 +21,10 @@ sys.path.insert(0, str(_PACKAGE_ROOT))
 
 from omx_ai.pose_resolver import PoseResolver
 from omx_ai.sllm_engine import SLLMEngine
-from omx_ai.stt_engine import STTEngine
 
 # --- 설정 파일 경로 ---
 _CONFIG_DIR = _PACKAGE_ROOT / "config" / "rules"
-_STT_RULES_PATH = _CONFIG_DIR / "stt_rules.yaml"
+_SLLM_RULES_PATH = _CONFIG_DIR / "sllm_rules.yaml"
 _INTENT_RULES_PATH = _CONFIG_DIR / "intent_rules_en.yaml"
 _POSE_RULES_PATH = _CONFIG_DIR / "pose_rules.yaml"
 _SAFETY_RULES_PATH = _CONFIG_DIR / "safety_rules.yaml"
@@ -87,14 +86,13 @@ def _run_pipeline(
     transcript: str,
     pose_resolver: PoseResolver,
     sllm_engine,
-    wakeword: str,
     logger: logging.Logger,
     validator: CommandJsonValidator,
     safety_rules: dict[str, Any],
 ) -> dict:
     """텍스트 → intent → pose → LLM → dict 최종 결과 반환."""
-    clean_text = pose_resolver.strip_wakeword(transcript, wakeword)
-    logger.info(f"▶ 텍스트 (wakeword 제거): {clean_text!r}")
+    clean_text = transcript.strip()
+    logger.info(f"▶ 텍스트: {clean_text!r}")
 
     intent = pose_resolver.parse_intent(clean_text)
     intent_dict = {
@@ -198,7 +196,6 @@ def _text_mode(
     transcript: str,
     pose_resolver: PoseResolver,
     sllm_engine,
-    wakeword: str,
     logger: logging.Logger,
     validator: CommandJsonValidator,
     safety_rules: dict[str, Any],
@@ -211,7 +208,6 @@ def _text_mode(
             transcript,
             pose_resolver,
             sllm_engine,
-            wakeword,
             logger,
             validator,
             safety_rules,
@@ -229,7 +225,6 @@ def _text_mode(
 def _interactive_mode(
     pose_resolver: PoseResolver,
     sllm_engine,
-    wakeword: str,
     logger: logging.Logger,
     validator: CommandJsonValidator,
     safety_rules: dict[str, Any],
@@ -252,7 +247,6 @@ def _interactive_mode(
                     line,
                     pose_resolver,
                     sllm_engine,
-                    wakeword,
                     logger,
                     validator,
                     safety_rules,
@@ -270,108 +264,9 @@ def _interactive_mode(
         print("\n종료.")
 
 
-def _mic_mode(
-    stt_engine: STTEngine,
-    pose_resolver: PoseResolver,
-    sllm_engine,
-    stt_rules: dict,
-    wakeword: str,
-    logger: logging.Logger,
-    validator: CommandJsonValidator,
-    safety_rules: dict[str, Any],
-    out_path: str | None,
-) -> None:
-    """마이크 → VAD → STT → Ollama → JSON 실제 파이프라인 테스트.
-
-    voice_daemon과 동일한 VAD 로직을 사용하므로 말하면 자동 감지됩니다.
-    """
-    try:
-        import sounddevice as sd
-        import numpy as np
-    except ImportError as exc:
-        logger.error(f"sounddevice 또는 numpy 미설치: {exc}")
-        sys.exit(1)
-
-    from omx_ai.voice_utils import VadState
-
-    sample_rate = int(stt_rules.get("sample_rate", 16000))
-    channels = int(stt_rules.get("channels", 1))
-    vad_cfg = stt_rules.get("vad", {})
-    frame_ms = int(vad_cfg.get("frame_ms", 250))
-    frame_samples = int(sample_rate * frame_ms / 1000.0)
-
-    logger.info("=== 마이크 + VAD 모드 시작 (Ctrl+C 로 종료) ===")
-    logger.info(f"  sample_rate={sample_rate}Hz  frame={frame_ms}ms")
-    logger.info(f"  VAD start_threshold={vad_cfg.get('start_threshold', 0.015)}")
-    logger.info(f"  wakeword={wakeword!r}")
-    logger.info("말하면 자동으로 인식합니다...")
-
-    vad_state = VadState()
-    is_speaking = False
-
-    try:
-        while True:
-            audio = sd.rec(frame_samples, samplerate=sample_rate, channels=channels, dtype="float32")
-            sd.wait()
-            frame = audio[:, 0] if channels == 1 else audio.mean(axis=1)
-            rms = float(np.sqrt(np.mean(np.square(frame))) + 1e-12)
-
-            was_speaking = is_speaking
-            is_speaking = rms >= float(vad_cfg.get("start_threshold", 0.015))
-            if is_speaking and not was_speaking:
-                print("  🎤 발화 감지...", flush=True)
-
-            segment = vad_state.update(frame, rms, vad_cfg)
-            if segment is None:
-                continue
-
-            print("  ✓ 발화 종료 → STT 처리 중...", flush=True)
-            transcript = stt_engine.transcribe_audio(segment, sample_rate).strip()
-            if not transcript:
-                logger.warning("STT 결과가 비어 있습니다. 다시 말해보세요.")
-                continue
-
-            logger.info(f"▶ STT 결과: {transcript!r}")
-
-            # 웨이크워드 체크 (대소문자/구두점 무시)
-            import re as _re
-
-            _normalized = _re.sub(r"[^\w\s]", "", transcript.lower()).strip()
-            if wakeword and wakeword.lower() not in _normalized:
-                logger.info(f"  웨이크워드 {wakeword!r} 없음 → 무시 (normalized: {_normalized!r})")
-                continue
-
-            print("  ✓ 웨이크워드 확인 → Ollama 호출 중...", flush=True)
-            try:
-                result = _run_pipeline(
-                    transcript,
-                    pose_resolver,
-                    sllm_engine,
-                    wakeword,
-                    logger,
-                    validator,
-                    safety_rules,
-                )
-            except RuntimeError as exc:
-                logger.error(str(exc))
-                continue
-
-            print("\n[최종 JSON]")
-            print(json.dumps(result, ensure_ascii=False, indent=2))
-
-            _save_if_requested(out_path, result, logger)
-
-            print("\n말하면 자동으로 인식합니다...")
-
-    except KeyboardInterrupt:
-        print("\n종료.")
-
-
 def main() -> None:
-    parser = argparse.ArgumentParser(description="STT → JSON 파이프라인 독립 테스트")
-    group = parser.add_mutually_exclusive_group()
-    group.add_argument("--text", "-t", metavar="TRANSCRIPT", help="직접 입력할 텍스트 (STT 건너뜀)")
-    group.add_argument("--mic", "-m", action="store_true", help="마이크 녹음 후 실제 STT 수행 (VAD 자동 감지)")
+    parser = argparse.ArgumentParser(description="텍스트 자연어 → JSON 파이프라인")
+    parser.add_argument("--text", "-t", metavar="TRANSCRIPT", help="직접 입력할 텍스트")
 
     parser.add_argument("--no-llm", action="store_true", help="Ollama sLLM 호출 없이 rule 포즈만 출력")
 
@@ -386,14 +281,12 @@ def main() -> None:
     logger = _build_logger()
 
     # 설정 파일 로드
-    stt_rules = _load_yaml(_STT_RULES_PATH)
+    sllm_rules = _load_yaml(_SLLM_RULES_PATH)
     intent_rules = _load_yaml(_INTENT_RULES_PATH)
     pose_rules = _load_yaml(_POSE_RULES_PATH)
     safety_rules = _load_yaml(_SAFETY_RULES_PATH)
     schema = _load_json(_SCHEMA_PATH)
 
-    wakeword = str(stt_rules.get("wakeword", "")).strip()
-    logger.info(f"웨이크워드: {wakeword!r}")
     logger.info(f"저장 경로: {args.out}")
 
     try:
@@ -415,28 +308,13 @@ def main() -> None:
         sllm_engine = _NoOpSLLM()  # type: ignore[assignment]
         logger.info("sLLM 비활성화 → rule 포즈 직접 사용")
     else:
-        sllm_engine = SLLMEngine(stt_rules.get("sllm", {}), logger)
-
-    stt_engine = STTEngine(stt_rules.get("stt", {}), logger)
+        sllm_engine = SLLMEngine(sllm_rules.get("sllm", {}), logger)
 
     if args.text:
         _text_mode(
             args.text,
             pose_resolver,
             sllm_engine,
-            wakeword,
-            logger,
-            validator,
-            safety_rules,
-            out_path=args.out,
-        )
-    elif args.mic:
-        _mic_mode(
-            stt_engine,
-            pose_resolver,
-            sllm_engine,
-            stt_rules,
-            wakeword,
             logger,
             validator,
             safety_rules,
@@ -446,7 +324,6 @@ def main() -> None:
         _interactive_mode(
             pose_resolver,
             sllm_engine,
-            wakeword,
             logger,
             validator,
             safety_rules,
