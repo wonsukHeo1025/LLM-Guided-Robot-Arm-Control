@@ -82,6 +82,73 @@ def _save_if_requested(out_path: str | None, result: dict, logger: logging.Logge
     logger.info(f"파일 저장 완료: {out_path}")
 
 
+def _load_previous_state_json(out_path: str | None, logger: logging.Logger) -> dict[str, Any] | None:
+    """이전 저장 JSON에서 target_pose를 읽어 sLLM 컨텍스트로 반환."""
+    if not out_path:
+        return None
+
+    path = Path(out_path)
+    if not path.exists():
+        return None
+
+    try:
+        raw = _load_json(path)
+    except Exception as exc:
+        logger.warning(f"이전 JSON 로드 실패: {out_path} ({exc})")
+        return None
+
+    if not isinstance(raw, dict):
+        logger.warning("이전 JSON 형식이 dict가 아니어서 무시합니다.")
+        return None
+
+    # 추가: completed만 사용
+    status = str(raw.get("status", "")).lower()
+    if status != "completed":
+        logger.info(f"이전 JSON status={raw.get('status')!r} → base pose로 사용하지 않습니다.")
+        return None
+
+    # 추가(권장): 에러가 있으면 base로 쓰지 않기
+    if raw.get("error_code") is not None:
+        logger.info(f"이전 JSON error_code={raw.get('error_code')!r} → base pose로 사용하지 않습니다.")
+        return None
+
+    target_pose = raw.get("target_pose")
+    if not isinstance(target_pose, dict):
+        logger.warning("이전 JSON에 target_pose가 없어 무시합니다.")
+        return None
+
+    try:
+        normalized_pose = {
+            "x": float(target_pose["x"]),
+            "y": float(target_pose["y"]),
+            "z": float(target_pose["z"]),
+        }
+    except (KeyError, TypeError, ValueError) as exc:
+        logger.warning(f"이전 JSON target_pose 파싱 실패로 무시합니다: {exc}")
+        return None
+
+    previous_state = {
+        "pose_id": str(raw.get("pose_id", "previous_state")),
+        "target_pose": normalized_pose,
+    }
+    logger.info(f"이전 JSON 기반 pose 로드: {previous_state['target_pose']}")
+    return previous_state
+
+
+def _build_llm_transcript(clean_text: str, previous_state: dict[str, Any] | None) -> str:
+    """기본 텍스트 + 이전 상태 JSON 컨텍스트를 합쳐 sLLM 입력 텍스트 생성."""
+    if not previous_state:
+        return clean_text
+
+    return (
+        f"{clean_text}\n\n"
+        "previous_state_json: "
+        f"{json.dumps(previous_state, ensure_ascii=False)}\n"
+        "If the current user request is relative/incremental (e.g., more, again, a little more), "
+        "use previous_state_json.target_pose as the base pose before applying movement."
+    )
+
+
 def _run_pipeline(
     transcript: str,
     pose_resolver: PoseResolver,
@@ -89,6 +156,7 @@ def _run_pipeline(
     logger: logging.Logger,
     validator: CommandJsonValidator,
     safety_rules: dict[str, Any],
+    previous_state: dict[str, Any] | None = None,
 ) -> dict:
     """텍스트 → intent → pose → LLM → dict 최종 결과 반환."""
     clean_text = transcript.strip()
@@ -104,6 +172,13 @@ def _run_pipeline(
 
     candidate = pose_resolver.select_pose(intent)
     logger.info(f"▶ Rule 후보 포즈: {candidate}")
+    llm_candidate = dict(candidate)
+    if previous_state:
+        llm_candidate["target_pose"] = dict(previous_state.get("target_pose", {}))
+        llm_candidate["pose_id"] = str(previous_state.get("pose_id", "previous_state"))
+        logger.info(f"▶ LLM base pose(이전 상태 반영): {llm_candidate}")
+
+    llm_transcript = _build_llm_transcript(clean_text, previous_state)
 
     retries = int(safety_rules.get("validation", {}).get("regenerate_retries", 2))
     retry_reason = ""
@@ -111,16 +186,16 @@ def _run_pipeline(
     for attempt in range(retries + 1):
         try:
             llm_data = sllm_engine.generate_target_pose(
-                transcript=clean_text,
+                transcript=llm_transcript,
                 intent=intent_dict,
-                candidate=candidate,
+                candidate=llm_candidate,
                 retry_reason=retry_reason,
             )
         except Exception as exc:
             logger.warning(f"sLLM 호출 실패 → rule 후보 포즈 사용: {exc}")
             llm_data = {
-                "pose_id": candidate.get("pose_id", "rule_fallback"),
-                "target_pose": candidate.get("target_pose", {}),
+                "pose_id": llm_candidate.get("pose_id", "rule_fallback"),
+                "target_pose": llm_candidate.get("target_pose", {}),
             }
 
         logger.info(f"▶ LLM 출력(시도 {attempt + 1}/{retries + 1}): {llm_data}")
@@ -147,8 +222,8 @@ def _run_pipeline(
 
     # LLM 출력이 끝까지 유효하지 않으면 rule 후보를 최종 안전 폴백으로 사용.
     fallback = {
-        "pose_id": candidate.get("pose_id", "rule_fallback"),
-        "target_pose": candidate.get("target_pose", {}),
+        "pose_id": llm_candidate.get("pose_id", "rule_fallback"),
+        "target_pose": llm_candidate.get("target_pose", {}),
     }
     fallback_payload = _build_command_request_for_validation(
         command_id=int(time.time() * 1000),
@@ -203,6 +278,7 @@ def _text_mode(
 ) -> None:
     """단일 텍스트 입력 테스트."""
     logger.info(f"=== 텍스트 모드: {transcript!r} ===")
+    previous_state = _load_previous_state_json(out_path, logger)
     try:
         result = _run_pipeline(
             transcript,
@@ -211,6 +287,7 @@ def _text_mode(
             logger,
             validator,
             safety_rules,
+            previous_state=previous_state,
         )
     except RuntimeError as exc:
         logger.error(str(exc))
@@ -242,6 +319,7 @@ def _interactive_mode(
                 logger.info("빈 입력 → 종료")
                 break
 
+            previous_state = _load_previous_state_json(out_path, logger)
             try:
                 result = _run_pipeline(
                     line,
@@ -250,6 +328,7 @@ def _interactive_mode(
                     logger,
                     validator,
                     safety_rules,
+                    previous_state=previous_state,
                 )
             except RuntimeError as exc:
                 logger.error(str(exc))
