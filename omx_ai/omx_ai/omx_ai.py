@@ -14,6 +14,7 @@ import yaml
 
 # 기본 저장 경로(요청사항)
 DEFAULT_OUT_PATH = "/root/ros2_ws/target_spatial_command.json"
+MAX_HISTORY_LEN = 3
 
 # 패키지 루트를 sys.path에 추가 (설치 없이도 동작하도록)
 _PACKAGE_ROOT = Path(__file__).resolve().parents[1]
@@ -59,93 +60,129 @@ def _atomic_write_json(path: Path, obj: dict) -> None:
     os.replace(tmp, path)
 
 
-def _to_robot_arm_command(result: dict) -> dict:
+def _normalize_pose(pose: Any) -> dict[str, float] | None:
+    if not isinstance(pose, dict):
+        return None
+    try:
+        return {
+            "x": float(pose["x"]),
+            "y": float(pose["y"]),
+            "z": float(pose["z"]),
+        }
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _to_robot_arm_command(result: dict, history: list[dict[str, float]]) -> dict:
     """result({"pose_id":..., "target_pose":...}) → 로봇팔 명령 스키마로 래핑."""
     return {
         "command_id": int(time.time() * 1000),  # 밀리초 타임스탬프
         "status": "pending",  # 명령 생성 시점 상태
         "target_pose": result.get("target_pose", {}),
+        "pose_id": str(result.get("pose_id", "unknown")),
         "error_code": None,
+        "history": history,
     }
 
 
-def _save_if_requested(out_path: str | None, result: dict, logger: logging.Logger) -> None:
+def _load_existing_command(path: Path, logger: logging.Logger) -> dict[str, Any]:
+    if not path.exists():
+        return {}
+    try:
+        raw = _load_json(path)
+    except Exception as exc:
+        logger.warning(f"기존 JSON 로드 실패(히스토리 초기화): {path} ({exc})")
+        return {}
+    if not isinstance(raw, dict):
+        logger.warning("기존 JSON이 dict가 아니어서 히스토리를 초기화합니다.")
+        return {}
+    return raw
+
+
+def _save_if_requested(
+    out_path: str | None,
+    result: dict,
+    logger: logging.Logger,
+) -> None:
     """out_path가 있으면 파일 저장."""
     if not out_path:
         return
-    cmd = _to_robot_arm_command(result)
+    path = Path(out_path)
+    existing = _load_existing_command(path, logger)
+
+    existing_history_raw = existing.get("history", [])
+    history: list[dict[str, float]] = []
+    if isinstance(existing_history_raw, list):
+        for item in existing_history_raw:
+            pose = _normalize_pose(item)
+            if pose is None and isinstance(item, dict):
+                # 이전 버전(history[i].target_pose 형태)도 한 번 호환 후 정리한다.
+                pose = _normalize_pose(item.get("target_pose"))
+            if pose is not None:
+                history.append(pose)
+
+    current_pose = _normalize_pose(result.get("target_pose", {}))
+    if current_pose is not None:
+        history.append(current_pose)
+    history = history[-MAX_HISTORY_LEN:]
+
+    cmd = _to_robot_arm_command(result, history)
     try:
-        _atomic_write_json(Path(out_path), cmd)
+        _atomic_write_json(path, cmd)
     except Exception as exc:
         logger.error(f"파일 저장 실패: {out_path} ({exc})")
         return
     logger.info(f"파일 저장 완료: {out_path}")
 
 
-def _load_previous_state_json(out_path: str | None, logger: logging.Logger) -> dict[str, Any] | None:
-    """이전 저장 JSON에서 target_pose를 읽어 sLLM 컨텍스트로 반환."""
+def _load_pose_history_json(out_path: str | None, logger: logging.Logger) -> list[dict[str, float]]:
+    """저장 JSON의 history(x,y,z 배열)를 읽어 sLLM 컨텍스트로 반환."""
     if not out_path:
-        return None
+        return []
 
     path = Path(out_path)
     if not path.exists():
-        return None
+        return []
 
     try:
         raw = _load_json(path)
     except Exception as exc:
-        logger.warning(f"이전 JSON 로드 실패: {out_path} ({exc})")
-        return None
+        logger.warning(f"이전 JSON 로드 실패(history 미사용): {out_path} ({exc})")
+        return []
 
     if not isinstance(raw, dict):
-        logger.warning("이전 JSON 형식이 dict가 아니어서 무시합니다.")
-        return None
+        logger.warning("이전 JSON 형식이 dict가 아니어서 history를 무시합니다.")
+        return []
 
-    # 추가: completed만 사용
-    status = str(raw.get("status", "")).lower()
-    if status != "completed":
-        logger.info(f"이전 JSON status={raw.get('status')!r} → base pose로 사용하지 않습니다.")
-        return None
+    history_raw = raw.get("history", [])
+    if not isinstance(history_raw, list):
+        return []
 
-    # 추가(권장): 에러가 있으면 base로 쓰지 않기
-    if raw.get("error_code") is not None:
-        logger.info(f"이전 JSON error_code={raw.get('error_code')!r} → base pose로 사용하지 않습니다.")
-        return None
+    history: list[dict[str, float]] = []
+    for item in history_raw:
+        pose = _normalize_pose(item)
+        if pose is None and isinstance(item, dict):
+            pose = _normalize_pose(item.get("target_pose"))
+        if pose is not None:
+            history.append(pose)
 
-    target_pose = raw.get("target_pose")
-    if not isinstance(target_pose, dict):
-        logger.warning("이전 JSON에 target_pose가 없어 무시합니다.")
-        return None
-
-    try:
-        normalized_pose = {
-            "x": float(target_pose["x"]),
-            "y": float(target_pose["y"]),
-            "z": float(target_pose["z"]),
-        }
-    except (KeyError, TypeError, ValueError) as exc:
-        logger.warning(f"이전 JSON target_pose 파싱 실패로 무시합니다: {exc}")
-        return None
-
-    previous_state = {
-        "pose_id": str(raw.get("pose_id", "previous_state")),
-        "target_pose": normalized_pose,
-    }
-    logger.info(f"이전 JSON 기반 pose 로드: {previous_state['target_pose']}")
-    return previous_state
+    history = history[-MAX_HISTORY_LEN:]
+    if history:
+        logger.info(f"이전 pose history 로드({len(history)}개): {history}")
+    return history
 
 
-def _build_llm_transcript(clean_text: str, previous_state: dict[str, Any] | None) -> str:
-    """기본 텍스트 + 이전 상태 JSON 컨텍스트를 합쳐 sLLM 입력 텍스트 생성."""
-    if not previous_state:
+def _build_llm_transcript(clean_text: str, pose_history: list[dict[str, float]]) -> str:
+    """기본 텍스트 + pose history(JSON)를 합쳐 sLLM 입력 텍스트 생성."""
+    if not pose_history:
         return clean_text
 
     return (
         f"{clean_text}\n\n"
-        "previous_state_json: "
-        f"{json.dumps(previous_state, ensure_ascii=False)}\n"
+        "pose_history_json: "
+        f"{json.dumps(pose_history, ensure_ascii=False)}\n"
         "If the current user request is relative/incremental (e.g., more, again, a little more), "
-        "use previous_state_json.target_pose as the base pose before applying movement."
+        "use the last item in pose_history_json as the base pose before applying movement."
     )
 
 
@@ -156,7 +193,7 @@ def _run_pipeline(
     logger: logging.Logger,
     validator: CommandJsonValidator,
     safety_rules: dict[str, Any],
-    previous_state: dict[str, Any] | None = None,
+    pose_history: list[dict[str, float]] | None = None,
 ) -> dict:
     """텍스트 → intent → pose → LLM → dict 최종 결과 반환."""
     clean_text = transcript.strip()
@@ -172,13 +209,8 @@ def _run_pipeline(
 
     candidate = pose_resolver.select_pose(intent)
     logger.info(f"▶ Rule 후보 포즈: {candidate}")
-    llm_candidate = dict(candidate)
-    if previous_state:
-        llm_candidate["target_pose"] = dict(previous_state.get("target_pose", {}))
-        llm_candidate["pose_id"] = str(previous_state.get("pose_id", "previous_state"))
-        logger.info(f"▶ LLM base pose(이전 상태 반영): {llm_candidate}")
 
-    llm_transcript = _build_llm_transcript(clean_text, previous_state)
+    llm_transcript = _build_llm_transcript(clean_text, pose_history or [])
 
     retries = int(safety_rules.get("validation", {}).get("regenerate_retries", 2))
     retry_reason = ""
@@ -188,14 +220,14 @@ def _run_pipeline(
             llm_data = sllm_engine.generate_target_pose(
                 transcript=llm_transcript,
                 intent=intent_dict,
-                candidate=llm_candidate,
+                candidate=candidate,
                 retry_reason=retry_reason,
             )
         except Exception as exc:
             logger.warning(f"sLLM 호출 실패 → rule 후보 포즈 사용: {exc}")
             llm_data = {
-                "pose_id": llm_candidate.get("pose_id", "rule_fallback"),
-                "target_pose": llm_candidate.get("target_pose", {}),
+                "pose_id": candidate.get("pose_id", "rule_fallback"),
+                "target_pose": candidate.get("target_pose", {}),
             }
 
         logger.info(f"▶ LLM 출력(시도 {attempt + 1}/{retries + 1}): {llm_data}")
@@ -222,8 +254,8 @@ def _run_pipeline(
 
     # LLM 출력이 끝까지 유효하지 않으면 rule 후보를 최종 안전 폴백으로 사용.
     fallback = {
-        "pose_id": llm_candidate.get("pose_id", "rule_fallback"),
-        "target_pose": llm_candidate.get("target_pose", {}),
+        "pose_id": candidate.get("pose_id", "rule_fallback"),
+        "target_pose": candidate.get("target_pose", {}),
     }
     fallback_payload = _build_command_request_for_validation(
         command_id=int(time.time() * 1000),
@@ -278,7 +310,7 @@ def _text_mode(
 ) -> None:
     """단일 텍스트 입력 테스트."""
     logger.info(f"=== 텍스트 모드: {transcript!r} ===")
-    previous_state = _load_previous_state_json(out_path, logger)
+    pose_history = _load_pose_history_json(out_path, logger)
     try:
         result = _run_pipeline(
             transcript,
@@ -287,7 +319,7 @@ def _text_mode(
             logger,
             validator,
             safety_rules,
-            previous_state=previous_state,
+            pose_history=pose_history,
         )
     except RuntimeError as exc:
         logger.error(str(exc))
@@ -319,7 +351,7 @@ def _interactive_mode(
                 logger.info("빈 입력 → 종료")
                 break
 
-            previous_state = _load_previous_state_json(out_path, logger)
+            pose_history = _load_pose_history_json(out_path, logger)
             try:
                 result = _run_pipeline(
                     line,
@@ -328,7 +360,7 @@ def _interactive_mode(
                     logger,
                     validator,
                     safety_rules,
-                    previous_state=previous_state,
+                    pose_history=pose_history,
                 )
             except RuntimeError as exc:
                 logger.error(str(exc))
