@@ -1,0 +1,4 @@
+plan_version: "수정된 계획 v3"
+rules_version: 1.1.0
+updated_by: codex
+notes: Added 180-degree azimuth and quadrant safety constraints

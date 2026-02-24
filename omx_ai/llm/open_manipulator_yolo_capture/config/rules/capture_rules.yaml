@@ -1,0 +1,15 @@
+version: 1.0.0
+topics:
+  command_request: /mvp/command_request
+  detections: /mvp/detections
+  capture_result: /mvp/capture_result
+
+capture:
+  verify_frames: 3
+  min_persons: 1
+  command_timeout_sec: 10.0
+  frame_timeout_sec: 3.0
+
+output:
+  base_dir: ~/open_manipulator_mvp/captures
+  jsonl_file: captures.log.jsonl

@@ -1,0 +1,29 @@
+version: 1.0.0
+listen_mode: microphone   # microphone | stdin
+sample_rate: 16000
+channels: 1
+wakeword: "excuse me"
+fallback_stdin: true      # 마이크 초기화 실패 시 stdin 모드로 자동 전환
+
+vad:
+  frame_ms: 250
+  start_threshold: 0.012        # 발화 시작 감도 높임 (조용한 목소리도 감지)
+  end_threshold: 0.008          # 발화 끝 감도 낮춤 (작은 소리도 발화로 유지)
+  end_silence_ms: 2000          # 2초 무음 후 발화 종료 (문장 중간 쉼 허용)
+  max_segment_ms: 15000         # 최대 15초 발화 허용 (긴 명령어 대응)
+
+stt:
+  backend: whisper        # whisper | mock
+  model_name: openai/whisper-large-v3  # 영어 최고 정확도 (M4 MPS 권장)
+  language: english       # english | korean | auto (auto = Whisper 자동 감지)
+  device: auto            # auto | cpu | mps(Apple Silicon) | 0(CUDA GPU)
+  # 대안: openai/whisper-medium (빠르지만 정확도 낮음)
+  # 대안: openai/whisper-base   (매우 빠름, 정확도 낮음)
+
+# sLLM 설정 (재시도 횟수는 safety_rules.yaml의 validation.regenerate_retries 참조)
+sllm:
+  backend: ollama
+  host: http://127.0.0.1:11434
+  model: qwen3:8b
+  request_timeout_sec: 30
+  temperature: 0.1

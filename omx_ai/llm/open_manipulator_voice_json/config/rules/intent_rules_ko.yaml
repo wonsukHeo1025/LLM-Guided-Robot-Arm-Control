@@ -1,0 +1,33 @@
+version: 1.0.0
+
+direction_keywords:
+  left:
+    - 왼쪽
+    - 좌측
+  right:
+    - 오른쪽
+    - 우측
+  center:
+    - 가운데
+    - 중앙
+    - 정면
+
+magnitude_keywords:
+  large:
+    - 많이
+    - 크게
+    - 더
+  small:
+    - 조금
+    - 살짝
+    - 약간
+
+z_keywords:
+  up:
+    - 위
+    - 올려
+    - 높게
+  down:
+    - 아래
+    - 내려
+    - 낮게

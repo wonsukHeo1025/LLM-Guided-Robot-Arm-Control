@@ -1,0 +1,14 @@
+version: 1.0.0
+model:
+  path: ~/open_manipulator_mvp/models/yolov8n.onnx
+  input_size: 640
+  providers:
+    - CPUExecutionProvider
+
+detection:
+  class_id: 0
+  class_name: person
+  conf_th: 0.40
+  iou_th: 0.50
+  max_det: 10
+  publish_rate_hz: 5.0

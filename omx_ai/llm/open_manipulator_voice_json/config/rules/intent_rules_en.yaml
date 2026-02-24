@@ -1,0 +1,37 @@
+version: 1.0.0
+
+direction_keywords:
+  left:
+    - left
+  right:
+    - right
+  center:
+    - center
+    - middle
+    - forward
+    - straight
+
+magnitude_keywords:
+  large:
+    - a lot
+    - more
+    - far
+    - big
+    - much
+  small:
+    - a little
+    - slightly
+    - small
+    - bit
+    - little
+
+z_keywords:
+  up:
+    - up
+    - higher
+    - raise
+    - above
+  down:
+    - down
+    - lower
+    - below

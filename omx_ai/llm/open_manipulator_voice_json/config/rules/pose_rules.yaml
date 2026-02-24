@@ -1,0 +1,61 @@
+version: 1.0.0
+frame_id: base_link
+units: meter
+
+default_pose:
+  x: 0.20
+  y: 0.00
+  z: 0.15
+
+safe_poses:
+  # direction + magnitude + z_hint 조합으로 포즈를 구분
+  # z_hint: neutral(기본) / up(위) / down(아래)
+  - id: center_default
+    direction: center
+    magnitude: default
+    z_hint: neutral
+    x: 0.20
+    y: 0.00
+    z: 0.15
+  - id: center_up
+    direction: center
+    magnitude: default
+    z_hint: up
+    x: 0.20
+    y: 0.00
+    z: 0.20
+  - id: center_down
+    direction: center
+    magnitude: default
+    z_hint: down
+    x: 0.20
+    y: 0.00
+    z: 0.10
+  - id: left_small
+    direction: left
+    magnitude: small
+    z_hint: neutral
+    x: 0.20
+    y: 0.04
+    z: 0.15
+  - id: left_large
+    direction: left
+    magnitude: large
+    z_hint: neutral
+    x: 0.20
+    y: 0.08
+    z: 0.15
+  - id: right_small
+    direction: right
+    magnitude: small
+    z_hint: neutral
+    x: 0.20
+    y: -0.04
+    z: 0.15
+  - id: right_large
+    direction: right
+    magnitude: large
+    z_hint: neutral
+    x: 0.20
+    y: -0.08
+    z: 0.15
