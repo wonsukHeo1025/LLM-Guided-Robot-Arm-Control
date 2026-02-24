@@ -1,15 +1,14 @@
 <?xml version="1.0"?>
 <?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
 <package format="3">
-  <name>open_manipulator_yolo_capture</name>
+  <name>omx_ai</name>
   <version>0.1.0</version>
-  <description>YOLO person detection and capture storage module for OpenManipulator MVP.</description>
+  <description>Voice STT to sLLM target_pose JSON generation module for OpenManipulator MVP.</description>
   <maintainer email="team@example.com">OpenManipulator Team</maintainer>
   <license>Apache-2.0</license>
 
   <depend>rclpy</depend>
   <depend>std_msgs</depend>
-  <depend>sensor_msgs</depend>
   <depend>ament_index_python</depend>
 
   <exec_depend>python3-yaml</exec_depend>
