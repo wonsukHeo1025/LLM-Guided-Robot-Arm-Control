@@ -179,7 +179,9 @@ def _build_llm_transcript(clean_text: str, pose_history: list[dict[str, float]])
         "pose_history_json: "
         f"{json.dumps(pose_history, ensure_ascii=False)}\n"
         "If the current user request is relative/incremental (e.g., more, again, a little more), "
-        "use the last item in pose_history_json as the base pose before applying movement."
+        "use the last item in pose_history_json as the base pose before applying movement. "
+        "Also compute movement deltas between consecutive history poses to infer moved direction and amount, "
+        "then combine that history context with the current request to output the final absolute target_pose."
     )
 
 
