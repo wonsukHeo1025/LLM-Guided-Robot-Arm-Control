@@ -104,7 +104,6 @@ class SLLMEngine:
             "- Use those deltas to infer moved direction and amount (forward/back, left/right, up/down).\n"
             "- Use the last pose in pose_history_json as the current base pose.\n"
             "- Combine inferred history movement context with the current user instruction to produce ONE final absolute target_pose.\n"
-            "- For relative requests (e.g., more, again, a little more), apply an additional movement on top of the base pose.\n"
             "- If the user gives explicit absolute coordinates, prioritize explicit coordinates over inferred relative movement.\n"
             "\n"
             "Computation rule:\n"
