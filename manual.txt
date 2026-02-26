@@ -1,0 +1,30 @@
+카메라 실행 명령어:
+ros2 run usb_cam usb_cam_node_exe --ros-args -p video_device:=/dev/video4
+
+가상환경 실행 명령어:
+cd open_manipulator/docker && ./container.sh start
+./container.sh enter
+
+cd physical_ai_tools/docker && ./container.sh start
+./container.sh enter
+
+
+rviz2
+ros2 launch open_manipulator_moveit_config omx_f_moveit.launch.py
+
+키보드로 작동
+ros2 run open_manipulator_teleop omx_f_teleop
+
+
+팔로워 시동 걸기
+ros2 launch open_manipulator_bringup omx_f.launch.py
+
+라마 키기
+sudo pkill -f "ollama serve"
+ollama serve
+
+제어노드
+ros2 run llm_robot_agent spatial_commander
+
+LLM 인풋 노드
+ros2 run omx_ai omx_ai

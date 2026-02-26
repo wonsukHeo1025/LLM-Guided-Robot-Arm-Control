@@ -219,16 +219,26 @@ def _run_pipeline(
         try:
             llm_data = sllm_engine.generate_target_pose(
                 transcript=llm_transcript,
-                intent=intent_dict,
                 candidate=candidate,
                 retry_reason=retry_reason,
             )
         except Exception as exc:
-            logger.warning(f"sLLM 호출 실패 → rule 후보 포즈 사용: {exc}")
-            llm_data = {
-                "pose_id": candidate.get("pose_id", "rule_fallback"),
-                "target_pose": candidate.get("target_pose", {}),
-            }
+            current_pose = None
+            if pose_history:
+                current_pose = _normalize_pose(pose_history[-1])
+
+            if current_pose is not None:
+                logger.warning(f"sLLM 호출 실패 → 현재 위치 유지 포즈 사용: {exc}")
+                llm_data = {
+                    "pose_id": "hold_current_pose",
+                    "target_pose": current_pose,
+                }
+            else:
+                logger.warning(f"sLLM 호출 실패 + 현재 위치 없음 → rule 후보 포즈 사용: {exc}")
+                llm_data = {
+                    "pose_id": candidate.get("pose_id", "rule_fallback"),
+                    "target_pose": candidate.get("target_pose", {}),
+                }
 
         logger.info(f"▶ LLM 출력(시도 {attempt + 1}/{retries + 1}): {llm_data}")
 
@@ -251,26 +261,8 @@ def _run_pipeline(
 
         retry_reason = "; ".join(result.errors)
         logger.warning(f"유효성 실패(시도 {attempt + 1}/{retries + 1}): {retry_reason}")
-
-    # LLM 출력이 끝까지 유효하지 않으면 rule 후보를 최종 안전 폴백으로 사용.
-    fallback = {
-        "pose_id": candidate.get("pose_id", "rule_fallback"),
-        "target_pose": candidate.get("target_pose", {}),
-    }
-    fallback_payload = _build_command_request_for_validation(
-        command_id=int(time.time() * 1000),
-        transcript=clean_text,
-        llm_data=fallback,
-        intent=intent_dict,
-        safety_rules=safety_rules,
-    )
-    fallback_result = validator.validate(fallback_payload)
-    if fallback_result.is_valid:
-        logger.warning("LLM 출력 검증 실패 → rule 후보 포즈로 대체합니다.")
-        return fallback
-
-    reason = "; ".join(fallback_result.errors) if fallback_result.errors else "unknown validation error"
-    raise RuntimeError(f"Validation failed after retries and fallback: {reason}")
+    reason = retry_reason or "unknown validation error"
+    raise RuntimeError(f"Validation failed after retries: {reason}")
 
 
 def _build_command_request_for_validation(
@@ -413,13 +405,17 @@ def main() -> None:
     if args.no_llm:
 
         class _NoOpSLLM:
-            def generate_target_pose(self, transcript, intent, candidate, retry_reason=""):
+            def generate_target_pose(self, transcript, candidate, retry_reason=""):
                 return candidate
 
         sllm_engine = _NoOpSLLM()  # type: ignore[assignment]
         logger.info("sLLM 비활성화 → rule 포즈 직접 사용")
     else:
-        sllm_engine = SLLMEngine(sllm_rules.get("sllm", {}), logger)
+        sllm_engine = SLLMEngine(
+            sllm_rules.get("sllm", {}),
+            logger,
+            safety_rules=safety_rules,
+        )
 
     if args.text:
         _text_mode(

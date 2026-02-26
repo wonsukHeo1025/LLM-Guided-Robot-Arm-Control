@@ -13,36 +13,70 @@ import requests
 class SLLMEngine:
     """Ollama-backed JSON generator with strict parse behavior."""
 
-    def __init__(self, sllm_config: dict[str, Any], logger: logging.Logger):
+    def __init__(
+        self,
+        sllm_config: dict[str, Any],
+        logger: logging.Logger,
+        safety_rules: dict[str, Any] | None = None,
+    ):
         self.cfg = sllm_config
         self.logger = logger
+        self.safety_rules = safety_rules or {}
         self.host = str(sllm_config.get('host', 'http://127.0.0.1:11434')).rstrip('/')
         self.model = str(sllm_config.get('model', 'qwen3:8b'))
         self.timeout = float(sllm_config.get('request_timeout_sec', 30))
         self.temperature = float(sllm_config.get('temperature', 0.1))
+        self.x_min, self.x_max = self._resolve_axis_limits('x', default_min=0.0, default_max=0.3)
+        self.y_min, self.y_max = self._resolve_axis_limits('y', default_min=-0.3, default_max=0.3)
+        self.z_min, self.z_max = self._resolve_axis_limits('z', default_min=0.0, default_max=0.3)
+        self.logger.info(
+            'sLLM prompt safety limits loaded: '
+            f'x=[{self.x_min}, {self.x_max}], '
+            f'y=[{self.y_min}, {self.y_max}], '
+            f'z=[{self.z_min}, {self.z_max}]'
+        )
 
     def generate_target_pose(
         self,
         transcript: str,
-        intent: dict[str, Any],
         candidate: dict[str, Any],
         retry_reason: str = '',
     ) -> dict[str, Any]:
-        # Keep generation deterministic and schema-friendly by always providing a rule candidate.
-        prompt = self._build_prompt(transcript, intent, candidate, retry_reason)
+        # Build prompt and return parsed JSON as-is (no candidate field fallback).
+        prompt = self._build_prompt(transcript, candidate, retry_reason)
         text = self._call_ollama(prompt)
-        parsed = self._parse_json(text)
+        return self._parse_json(text)
 
-        if 'target_pose' not in parsed:
-            parsed['target_pose'] = candidate.get('target_pose', {})
-        if 'pose_id' not in parsed:
-            parsed['pose_id'] = candidate.get('pose_id', 'rule_fallback')
+    def _resolve_axis_limits(self, axis: str, default_min: float, default_max: float) -> tuple[float, float]:
+        workspace = self.safety_rules.get('workspace', {})
+        axis_cfg = workspace.get(axis, {})
 
-        return parsed
+        min_raw = axis_cfg.get('min', default_min)
+        max_raw = axis_cfg.get('max', default_max)
 
-    def _build_prompt(self, transcript, intent, candidate, retry_reason) -> str:
+        try:
+            min_v = float(min_raw)
+            max_v = float(max_raw)
+        except (TypeError, ValueError):
+            self.logger.warning(
+                f"Invalid workspace limit for axis '{axis}': min={min_raw}, max={max_raw}. "
+                f'Using defaults [{default_min}, {default_max}].'
+            )
+            return (default_min, default_max)
+
+        if min_v > max_v:
+            self.logger.warning(
+                f"Invalid workspace range for axis '{axis}': min={min_v} > max={max_v}. "
+                f'Using defaults [{default_min}, {default_max}].'
+            )
+            return (default_min, default_max)
+
+        return (min_v, max_v)
+
+    def _build_prompt(self, transcript, _candidate, retry_reason) -> str:
         return (
             "You are a robot arm target pose JSON generator.\n"
+            "You must interpret human instructions and output robot arm movement target coordinates.\n"
             "Output ONLY one valid JSON object. No extra text.\n"
             "\n"
             "Schema (MUST):\n"
@@ -54,51 +88,24 @@ class SLLMEngine:
             "- z: height (up) in meters. +z means up.\n"
             "\n"
             "Hard safety limits (MUST obey):\n"
-            "- x must be within [0.0, 0.3]\n"
-            "- y must be within [-0.3, 0.3]\n"
-            "- z must be within [0.0, 0.3]\n"
+            f"- x must be within [{self.x_min}, {self.x_max}]\n"
+            f"- y must be within [{self.y_min}, {self.y_max}]\n"
+            f"- z must be within [{self.z_min}, {self.z_max}]\n"
             "If you compute a value outside the limits, CLAMP it to the nearest boundary.\n"
             "\n"
-            "How to interpret natural language movement:\n"
-            "- 'go left'  -> increase y\n"
-            "- 'go right' -> decrease y\n"
-            "- 'go forward'/'go ahead' -> increase x\n"
-            "- 'go back'/'go backward' -> decrease x (but x cannot go below 0.0)\n"
-            "- 'go up' -> increase z\n"
-            "- 'go down' -> decrease z\n"
-            "\n"
-            "Magnitude mapping (choose based on words like little/small, medium, large, max):\n"
-            "- little/small/a bit/slightly -> delta = 0.04\n"
-            "- medium -> delta = 0.08\n"
-            "- large -> delta = 0.12\n"
-            "- max/maximum/as much as possible -> move to the axis boundary (limit) in that direction\n"
-            "\n"
-            "Relative-only follow-up handling (IMPORTANT):\n"
-            "- transcript may include previous_state_json and recent_history_json.\n"
-            "- transcript may include explicit_direction_in_text (true/false).\n"
-            "- If explicit_direction_in_text is true, prioritize that explicit direction and DO NOT use relative-only delta continuation.\n"
-            "- If user says only relative words (e.g., more, again, a little more) with no new direction:\n"
-            "  use previous_state_json.target_pose as base.\n"
-            "- If recent_history_json has at least 2 poses, compute last_delta = latest - previous.\n"
-            "- Apply last_delta to the base pose.\n"
-            "- Scale for relative words:\n"
-            "  - a little/slightly -> 0.5x\n"
-            "  - more/again/default -> 1.0x\n"
-            "  - much/far/a lot -> 1.5x\n"
-            "- If relative-only but no usable history delta exists, keep rule_candidate unchanged.\n"
+            "Home command rule (HIGHEST PRIORITY):\n"
+            "- If transcript contains 'go home' (case-insensitive), return exactly:\n"
+            "  {\"pose_id\":\"home\",\"target_pose\":{\"x\":0.2,\"y\":0.0,\"z\":0.15}}\n"
+            "- When this rule is triggered, return the home pose directly.\n"
             "\n"
             "Computation rule:\n"
-            "- Start from rule_candidate.target_pose as the base pose.\n"
-            "- Apply deltas for each requested direction.\n"
+            "- Infer target_pose directly from transcript.\n"
+            "- Apply movement for each requested direction.\n"
             "- If multiple directions are requested (e.g., 'forward and left a little'), apply both.\n"
-            "- If transcript is ambiguous and not a relative-only follow-up, return rule_candidate exactly.\n"
-            "- pose_id should be:\n"
-            "  - rule_candidate.pose_id if you returned it unchanged,\n"
-            "  - otherwise a short descriptive id like 'nl_forward_small', 'nl_left_max', 'nl_back_small', 'nl_relative_more'.\n"
+            "- If transcript is ambiguous, choose the safest plausible pose within limits.\n"
+            "- pose_id should be a short descriptive id like 'nl_forward_small', 'nl_left_max', 'nl_back_small'.\n"
             "\n"
             f"transcript: {transcript}\n"
-            f"intent: {json.dumps(intent, ensure_ascii=False)}\n"
-            f"rule_candidate: {json.dumps(candidate, ensure_ascii=False)}\n"
             f"retry_reason: {retry_reason}\n"
             "\n"
             "Return JSON now."
