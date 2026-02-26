@@ -39,11 +39,10 @@ class SLLMEngine:
     def generate_target_pose(
         self,
         transcript: str,
-        candidate: dict[str, Any],
         retry_reason: str = '',
     ) -> dict[str, Any]:
         # Build prompt and return parsed JSON as-is (no candidate field fallback).
-        prompt = self._build_prompt(transcript, candidate, retry_reason)
+        prompt = self._build_prompt(transcript, retry_reason)
         text = self._call_ollama(prompt)
         return self._parse_json(text)
 
@@ -73,10 +72,11 @@ class SLLMEngine:
 
         return (min_v, max_v)
 
-    def _build_prompt(self, transcript, _candidate, retry_reason) -> str:
+    def _build_prompt(self, transcript, retry_reason) -> str:
         return (
             "You are a robot arm target pose JSON generator.\n"
             "You must interpret human instructions and output robot arm movement target coordinates.\n"
+            "Generate target coordinates by jointly interpreting the human instruction and the provided pose history context.\n"
             "Output ONLY one valid JSON object. No extra text.\n"
             "\n"
             "Schema (MUST):\n"

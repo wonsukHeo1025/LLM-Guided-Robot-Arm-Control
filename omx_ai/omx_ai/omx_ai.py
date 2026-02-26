@@ -20,14 +20,11 @@ MAX_HISTORY_LEN = 3
 _PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_PACKAGE_ROOT))
 
-from omx_ai.pose_resolver import PoseResolver
 from omx_ai.sllm_engine import SLLMEngine
 
 # --- 설정 파일 경로 ---
 _CONFIG_DIR = _PACKAGE_ROOT / "config" / "rules"
 _SLLM_RULES_PATH = _CONFIG_DIR / "sllm_rules.yaml"
-_INTENT_RULES_PATH = _CONFIG_DIR / "intent_rules_en.yaml"
-_POSE_RULES_PATH = _CONFIG_DIR / "pose_rules.yaml"
 _SAFETY_RULES_PATH = _CONFIG_DIR / "safety_rules.yaml"
 _SCHEMA_PATH = _PACKAGE_ROOT / "config" / "schemas" / "command_request.schema.json"
 
@@ -188,27 +185,15 @@ def _build_llm_transcript(clean_text: str, pose_history: list[dict[str, float]])
 
 def _run_pipeline(
     transcript: str,
-    pose_resolver: PoseResolver,
     sllm_engine,
     logger: logging.Logger,
     validator: CommandJsonValidator,
     safety_rules: dict[str, Any],
     pose_history: list[dict[str, float]] | None = None,
 ) -> dict:
-    """텍스트 → intent → pose → LLM → dict 최종 결과 반환."""
+    """텍스트 → LLM → dict 최종 결과 반환."""
     clean_text = transcript.strip()
     logger.info(f"▶ 텍스트: {clean_text!r}")
-
-    intent = pose_resolver.parse_intent(clean_text)
-    intent_dict = {
-        "direction": intent.direction,
-        "magnitude": intent.magnitude,
-        "z_hint": intent.z_hint,
-    }
-    logger.info(f"▶ Intent: {intent_dict}")
-
-    candidate = pose_resolver.select_pose(intent)
-    logger.info(f"▶ Rule 후보 포즈: {candidate}")
 
     llm_transcript = _build_llm_transcript(clean_text, pose_history or [])
 
@@ -219,7 +204,6 @@ def _run_pipeline(
         try:
             llm_data = sllm_engine.generate_target_pose(
                 transcript=llm_transcript,
-                candidate=candidate,
                 retry_reason=retry_reason,
             )
         except Exception as exc:
@@ -234,11 +218,9 @@ def _run_pipeline(
                     "target_pose": current_pose,
                 }
             else:
-                logger.warning(f"sLLM 호출 실패 + 현재 위치 없음 → rule 후보 포즈 사용: {exc}")
-                llm_data = {
-                    "pose_id": candidate.get("pose_id", "rule_fallback"),
-                    "target_pose": candidate.get("target_pose", {}),
-                }
+                raise RuntimeError(
+                    f"sLLM 호출 실패 + 현재 위치 없음(유지 불가): {exc}"
+                ) from exc
 
         logger.info(f"▶ LLM 출력(시도 {attempt + 1}/{retries + 1}): {llm_data}")
 
@@ -247,7 +229,6 @@ def _run_pipeline(
                 command_id=int(time.time() * 1000),
                 transcript=clean_text,
                 llm_data=llm_data,
-                intent=intent_dict,
                 safety_rules=safety_rules,
             )
         except (TypeError, ValueError) as exc:
@@ -269,7 +250,6 @@ def _build_command_request_for_validation(
     command_id: int,
     transcript: str,
     llm_data: dict[str, Any],
-    intent: dict[str, Any],
     safety_rules: dict[str, Any],
 ) -> dict[str, Any]:
     target_pose = llm_data.get("target_pose", {})
@@ -287,13 +267,11 @@ def _build_command_request_for_validation(
         "transcript": transcript,
         "source": "stt_sllm",
         "pose_id": str(llm_data.get("pose_id", "unknown")),
-        "intent": intent,
     }
 
 
 def _text_mode(
     transcript: str,
-    pose_resolver: PoseResolver,
     sllm_engine,
     logger: logging.Logger,
     validator: CommandJsonValidator,
@@ -306,7 +284,6 @@ def _text_mode(
     try:
         result = _run_pipeline(
             transcript,
-            pose_resolver,
             sllm_engine,
             logger,
             validator,
@@ -324,7 +301,6 @@ def _text_mode(
 
 
 def _interactive_mode(
-    pose_resolver: PoseResolver,
     sllm_engine,
     logger: logging.Logger,
     validator: CommandJsonValidator,
@@ -347,7 +323,6 @@ def _interactive_mode(
             try:
                 result = _run_pipeline(
                     line,
-                    pose_resolver,
                     sllm_engine,
                     logger,
                     validator,
@@ -371,7 +346,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="텍스트 자연어 → JSON 파이프라인")
     parser.add_argument("--text", "-t", metavar="TRANSCRIPT", help="직접 입력할 텍스트")
 
-    parser.add_argument("--no-llm", action="store_true", help="Ollama sLLM 호출 없이 rule 포즈만 출력")
+    parser.add_argument("--no-llm", action="store_true", help="Ollama sLLM 호출 비활성화")
 
     # 핵심 변경: --out을 안 줘도 항상 기본 경로로 저장되도록 default 지정
     parser.add_argument(
@@ -385,8 +360,6 @@ def main() -> None:
 
     # 설정 파일 로드
     sllm_rules = _load_yaml(_SLLM_RULES_PATH)
-    intent_rules = _load_yaml(_INTENT_RULES_PATH)
-    pose_rules = _load_yaml(_POSE_RULES_PATH)
     safety_rules = _load_yaml(_SAFETY_RULES_PATH)
     schema = _load_json(_SCHEMA_PATH)
 
@@ -399,17 +372,16 @@ def main() -> None:
         logger.error("필수 의존성 설치 후 다시 실행하세요. 예: pip install jsonschema")
         return
 
-    pose_resolver = PoseResolver(intent_rules, pose_rules)
     validator = CommandJsonValidator(schema, safety_rules)
 
     if args.no_llm:
 
         class _NoOpSLLM:
-            def generate_target_pose(self, transcript, candidate, retry_reason=""):
-                return candidate
+            def generate_target_pose(self, transcript, retry_reason=""):
+                raise RuntimeError("sLLM 비활성화(--no-llm)")
 
         sllm_engine = _NoOpSLLM()  # type: ignore[assignment]
-        logger.info("sLLM 비활성화 → rule 포즈 직접 사용")
+        logger.info("sLLM 비활성화")
     else:
         sllm_engine = SLLMEngine(
             sllm_rules.get("sllm", {}),
@@ -420,7 +392,6 @@ def main() -> None:
     if args.text:
         _text_mode(
             args.text,
-            pose_resolver,
             sllm_engine,
             logger,
             validator,
@@ -429,7 +400,6 @@ def main() -> None:
         )
     else:
         _interactive_mode(
-            pose_resolver,
             sllm_engine,
             logger,
             validator,
