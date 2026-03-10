@@ -18,9 +18,9 @@
 | AI / Command Generation | [`omx_ai`](omx_ai) | Ollama 기반 자연어 해석, pose history 반영, schema/safety validation, `target_pose` JSON 생성 |
 | Execution / Motion Interface | [`llm_robot_agent`](llm_robot_agent) | JSON 명령 감시, MoveIt IK 요청, joint seed 기반 안전 실행, `JointTrajectory` 발행 |
 
-## 담당 범위 제외
+## 구현 범위 제외
 
-아래 모듈들은 이 워크스페이스에 포함되어 있지만 직접 구현 범위는 아니었습니다.
+아래 모듈들은 로보티즈 사에서 제공해준 모듈로 직접 구현 범위는 아니었습니다.
 
 - `open_manipulator/*`
 - `dynamixel_hardware_interface`
@@ -132,11 +132,7 @@ flowchart LR
 - ROS 2
 - Python
 - MoveIt 2
-- OpenManipulator-X
-- Dynamixel
 - Ollama / sLLM
-- YAML
-- JSON Schema
 
 ## 기본 실행 흐름
 
