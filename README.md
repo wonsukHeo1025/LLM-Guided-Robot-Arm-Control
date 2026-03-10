@@ -1,8 +1,8 @@
-# ROS 2 OpenManipulator-X 자연어 제어 워크스페이스
+# LLM Guided Robot Arm Control
 
 ## 개요
 
-이 저장소는 OpenManipulator-X 기반 로봇팔 시스템에서 제가 구현한 자연어 명령 해석 및 로봇 구동 모듈을 정리한 ROS 2 워크스페이스입니다.
+이 프로젝트는 2026년 2월 고려대학교 인공지능학과 AutoAI LAB에서 진행한 LLM 기반 로봇팔 제어 프로젝트입니다.
 
 제 담당 범위는 다음 두 가지 기능에 집중되어 있습니다.
 
